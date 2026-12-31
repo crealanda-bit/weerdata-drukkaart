@@ -23,6 +23,25 @@ const WEST='https://aviationweather.gov/api/data/metar'
 async function west(){
  try{const r=await fetch(WEST,{headers:{'User-Agent':'weer-in-de-polder'}});
   return r.ok?await r.json():[]}catch(e){return[]}}
+const SCHIP='https://www.ndbc.noaa.gov/ship_obs.php?uom=M&time=2';
+/* schepen; kolommen: SHIP uur lat lon wdir wspd gst wvht dpd PRES PTDY */
+async function schepen(){
+ try{
+  const r=await fetch(SCHIP,{headers:{'User-Agent':'weer-in-de-polder'}});
+  if(!r.ok)return[];
+  const tekst=(await r.text()).replace(/<[^>]*>|&nbsp;/g,' ');
+  const nu=Date.now(),uit=[];
+  for(const blok of tekst.split(/(?=\bSHIP\b)/)){
+   const k=blok.trim().split(/\s+/);
+   const uur=+k[1],a=+k[2],o=+k[3],p=+k[9];
+   if(!(uur>=0&&uur<24)||!(a>=34&&a<=72)||!(o>=-45&&o<=45))continue;
+   if(!(p>930&&p<1070))continue;
+   let t=new Date(nu).setUTCHours(uur,0,0,0);
+   if(t>nu+36e5)t-=864e5;
+   const d3=isNaN(+k[10])?undefined:+k[10];
+   uit.push({id:'schip'+a+','+o,a,o,p,t,d3})}
+  return uit
+ }catch(e){return[]}}
 const km=(a,b,c,d)=>Math.hypot((a-c)*111,(b-d)*111*Math.cos((a+c)*Math.PI/360));
 async function ronde(env){
  const r=await fetch(BRON);if(!r.ok)throw new Error('metingen '+r.status);
@@ -32,6 +51,9 @@ async function ronde(env){
   if(p>930&&p<1070&&!(laatst[k]&&laatst[k].t>t))laatst[k]={a:m.lat,o:m.lon,p,t,h:laatst[k]?.h}}
  for(const b of await boeien()){
   if(!(laatst[b.id]&&laatst[b.id].t>b.t))laatst[b.id]={a:b.a,o:b.o,p:b.p,t:b.t,h:laatst[b.id]?.h}}
+ for(const x of await schepen()){
+  if(!(laatst[x.id]&&laatst[x.id].t>x.t))
+   laatst[x.id]={a:x.a,o:x.o,p:x.p,t:x.t,d3:x.d3}}
  for(const k in laatst)if(tijd-laatst[k].t>54e5)delete laatst[k];
  /* westkant: drukverloop bewaren en zoeken waar het 3 uur lang hard daalt */
  const dalers=[];
@@ -40,8 +62,9 @@ async function ronde(env){
   x.h=(x.h||[]).filter(q=>x.t-q[0]<144e5);
   if(!x.h.length||x.h[x.h.length-1][0]<x.t)x.h.push([x.t,x.p]);
   const was=x.h.find(q=>x.t-q[0]>=9e6&&x.t-q[0]<=126e5);
-  if(!was)continue;
-  const d=Math.round((x.p-was[1])*10)/10;
+  /* schepen melden zelf de verandering over 3 uur */
+  if(!was&&x.d3===undefined)continue;
+  const d=x.d3??Math.round((x.p-was[1])*10)/10;
   if(d<=-3&&d>-25)dalers.push({a:x.a,o:x.o,d})}
  const daling=[];
  for(const x of dalers.sort((m,n)=>m.d-n.d)){
@@ -76,6 +99,7 @@ async function ronde(env){
  vrij.forEach(l=>lows.push({...l,weg:true}));
  await env.DRUK.put('nu',JSON.stringify({t:nu,
   boeien:Object.keys(laatst).filter(k=>k.startsWith('boei')).length,
+  schepen:Object.keys(laatst).filter(k=>k.startsWith('schip')).length,
   daling,
   nr,grid:{L0,A0,DL,DA,NX,NY,v},lows}))}
 export default{
