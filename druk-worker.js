@@ -48,6 +48,8 @@ async function ronde(env){
  /* de site mist soms hele blokken: per vliegveld de laatste meting tot 90 minuten bewaren */
  const laatst=(await env.DRUK.get('stations','json'))||{},tijd=Date.now();
  for(const m of [...await r.json(),...await west()]){const p=m.slp||m.altim,t=m.obsTime*1000||tijd,k=m.icaoId||m.lat+','+m.lon;
+  /* hoog op het ijs zonder zeedruk (Groenland): niet te vertrouwen */
+  if(!m.slp&&m.elev>500)continue;
   if(p>930&&p<1070&&!(laatst[k]&&laatst[k].t>t))laatst[k]={a:m.lat,o:m.lon,p,t,h:laatst[k]?.h}}
  for(const b of await boeien()){
   if(!(laatst[b.id]&&laatst[b.id].t>b.t))laatst[b.id]={a:b.a,o:b.o,p:b.p,t:b.t,h:laatst[b.id]?.h}}
@@ -74,6 +76,9 @@ async function ronde(env){
  /* uitschieters: meer dan 6 hPa van de buren */
  s=s.filter(x=>{const b=s.filter(y=>y!==x&&Math.abs(y.a-x.a)<1.5&&Math.abs(y.o-x.o)<2.5).map(y=>y.p).sort((m,n)=>m-n);
   return b.length<3||Math.abs(x.p-b[b.length>>1])<6});
+ /* op de oceaan: een andere meting in de buurt moet het ongeveer bevestigen */
+ s=s.filter(x=>x.o>-10||s.some(y=>{if(y===x)return false;
+  const d=km(x.a,x.o,y.a,y.o);return d<600&&Math.abs(x.p-y.p)<3+d/80}));
  const som=new Array(NX*NY).fill(0),w=new Array(NX*NY).fill(0);
  for(const x of s){const ci=Math.round((x.o-L0)/DL),cj=Math.round((x.a-A0)/DA);
   for(let j=Math.max(0,cj-4);j<=Math.min(NY-1,cj+4);j++)for(let i=Math.max(0,ci-5);i<=Math.min(NX-1,ci+5);i++){
@@ -81,12 +86,16 @@ async function ronde(env){
    const g=Math.exp(-d*d/(2*130*130));som[j*NX+i]+=g*x.p;w[j*NX+i]+=g}}
  const v=som.map((t,k)=>w[k]>.02?Math.round(t/w[k]*10)/10:null);
  const nu=Date.now(),oud=(await env.DRUK.get('nu','json'))||{lows:[],nr:0};
- let nr=oud.nr;const vrij=oud.lows.filter(l=>nu-l.gezien<54e5),lows=[],kern=[];
+ let nr=oud.nr;const vrij=oud.lows.filter(l=>nu-l.gezien<54e5&&!(l.onzeker&&l.o<-10)),lows=[],kern=[];
  for(let j=0;j<NY;j++)for(let i=0;i<NX;i++){const p=v[j*NX+i];if(p===null||p>1015)continue;
   let min=true,hoger=false;
   for(let y=-3;y<=3;y++)for(let x=-3;x<=3;x++){const q=(i+x>=0&&i+x<NX&&j+y>=0&&j+y<NY)?v[(j+y)*NX+i+x]:null;
    if(q===null||(!x&&!y))continue;if(q<p)min=false;if(q>=p+1)hoger=true}
-  if(min&&hoger)kern.push({a:A0+j*DA,o:L0+i*DL,p,rand:i<2||j<2||i>NX-3||j>NY-3})}
+  /* alleen een L als er rondom ook echt gemeten is */
+  let rondom=0;
+  for(const y of[-3,0,3])for(const x of[-3,0,3]){const a=i+x,b=j+y;
+   if((x||y)&&a>=0&&a<NX&&b>=0&&b<NY&&v[b*NX+a]!==null)rondom++}
+  if(min&&hoger&&rondom>=7)kern.push({a:A0+j*DA,o:L0+i*DL,p,rand:i<2||j<2||i>NX-3||j>NY-3})}
  kern.sort((a,b)=>a.p-b.p);
  for(const k of kern){
   if(lows.some(l=>km(l.a,l.o,k.a,k.o)<300))continue;
