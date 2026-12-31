@@ -1,6 +1,22 @@
 /* druk-worker: haalt elke 10 min metingen op, zoekt lage drukgebieden en bewaart hun spoor. KV-binding: DRUK */
 const BRON='https://het-weer-in-de-polder.pages.dev/api/metar-eu';
 const L0=-25,A0=34,DL=1.25,DA=1,NX=57,NY=39;
+const BOEI='https://www.ndbc.noaa.gov/data/latest_obs/latest_obs.txt';
+/* boeien en zeestations van NOAA, alleen binnen het kaartgebied */
+async function boeien(){
+ try{
+  const r=await fetch(BOEI,{headers:{'User-Agent':'weer-in-de-polder'}});
+  if(!r.ok)return[];
+  const uit=[];
+  for(const regel of (await r.text()).split('\n')){
+   if(!regel||regel[0]==='#')continue;
+   const k=regel.trim().split(/\s+/);
+   const[id,a,o,jr,mnd,dag,uur,min]=k,p=+k[15];
+   if(!(+a>=34&&+a<=72&&+o>=-25&&+o<=45)||!(p>930&&p<1070))continue;
+   const t=Date.UTC(+jr,mnd-1,+dag,+uur,+min);
+   uit.push({id:'boei'+id,a:+a,o:+o,p,t})}
+  return uit
+ }catch(e){return[]}}
 const km=(a,b,c,d)=>Math.hypot((a-c)*111,(b-d)*111*Math.cos((a+c)*Math.PI/360));
 async function ronde(env){
  const r=await fetch(BRON);if(!r.ok)throw new Error('metingen '+r.status);
@@ -8,6 +24,8 @@ async function ronde(env){
  const laatst=(await env.DRUK.get('stations','json'))||{},tijd=Date.now();
  for(const m of await r.json()){const p=m.slp||m.altim,t=m.obsTime*1000||tijd,k=m.icaoId||m.lat+','+m.lon;
   if(p>930&&p<1070&&!(laatst[k]&&laatst[k].t>t))laatst[k]={a:m.lat,o:m.lon,p,t}}
+ for(const b of await boeien()){
+  if(!(laatst[b.id]&&laatst[b.id].t>b.t))laatst[b.id]={a:b.a,o:b.o,p:b.p,t:b.t}}
  for(const k in laatst)if(tijd-laatst[k].t>54e5)delete laatst[k];
  await env.DRUK.put('stations',JSON.stringify(laatst));
  let s=Object.values(laatst);
@@ -37,7 +55,9 @@ async function ronde(env){
    spoor:[...(v0?v0.spoor:[]),[nu,k.a,k.o,k.p]].slice(-144)})}
  /* even niet gevonden: 90 min onthouden */
  vrij.forEach(l=>lows.push({...l,weg:true}));
- await env.DRUK.put('nu',JSON.stringify({t:nu,nr,grid:{L0,A0,DL,DA,NX,NY,v},lows}))}
+ await env.DRUK.put('nu',JSON.stringify({t:nu,
+  boeien:Object.keys(laatst).filter(k=>k.startsWith('boei')).length,
+  nr,grid:{L0,A0,DL,DA,NX,NY,v},lows}))}
 export default{
  async scheduled(e,env,ctx){ctx.waitUntil(ronde(env))},
  async fetch(q,env){return new Response((await env.DRUK.get('nu'))||'null',
