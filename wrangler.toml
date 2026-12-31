@@ -1,0 +1,8 @@
+name = "druk"
+main = "druk-worker.js"
+compatibility_date = "2026-12-01"
+[triggers]
+crons = ["*/10 * * * *"]
+[[kv_namespaces]]
+binding = "DRUK"
+id = "a1fbea9bc1fd4985a050f3380382841d"
