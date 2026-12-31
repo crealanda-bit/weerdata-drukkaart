@@ -4,7 +4,13 @@ const L0=-25,A0=34,DL=1.25,DA=1,NX=57,NY=39;
 const km=(a,b,c,d)=>Math.hypot((a-c)*111,(b-d)*111*Math.cos((a+c)*Math.PI/360));
 async function ronde(env){
  const r=await fetch(BRON);if(!r.ok)throw new Error('metingen '+r.status);
- let s=(await r.json()).map(m=>({a:m.lat,o:m.lon,p:m.slp||m.altim})).filter(x=>x.p>930&&x.p<1070);
+ /* de site mist soms hele blokken: per vliegveld de laatste meting tot 90 minuten bewaren */
+ const laatst=(await env.DRUK.get('stations','json'))||{},tijd=Date.now();
+ for(const m of await r.json()){const p=m.slp||m.altim,t=m.obsTime*1000||tijd,k=m.icaoId||m.lat+','+m.lon;
+  if(p>930&&p<1070&&!(laatst[k]&&laatst[k].t>t))laatst[k]={a:m.lat,o:m.lon,p,t}}
+ for(const k in laatst)if(tijd-laatst[k].t>54e5)delete laatst[k];
+ await env.DRUK.put('stations',JSON.stringify(laatst));
+ let s=Object.values(laatst);
  /* uitschieters: meer dan 6 hPa van de buren */
  s=s.filter(x=>{const b=s.filter(y=>y!==x&&Math.abs(y.a-x.a)<1.5&&Math.abs(y.o-x.o)<2.5).map(y=>y.p).sort((m,n)=>m-n);
   return b.length<3||Math.abs(x.p-b[b.length>>1])<6});
