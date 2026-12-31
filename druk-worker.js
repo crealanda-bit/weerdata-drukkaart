@@ -1,6 +1,6 @@
 /* druk-worker: haalt elke 10 min metingen op, zoekt lage drukgebieden en bewaart hun spoor. KV-binding: DRUK */
 const BRON='https://het-weer-in-de-polder.pages.dev/api/metar-eu';
-const L0=-25,A0=34,DL=1.25,DA=1,NX=57,NY=39;
+const L0=-45,A0=34,DL=1.25,DA=1,NX=73,NY=39;
 const BOEI='https://www.ndbc.noaa.gov/data/latest_obs/latest_obs.txt';
 /* boeien en zeestations van NOAA, alleen binnen het kaartgebied */
 async function boeien(){
@@ -12,21 +12,40 @@ async function boeien(){
    if(!regel||regel[0]==='#')continue;
    const k=regel.trim().split(/\s+/);
    const[id,a,o,jr,mnd,dag,uur,min]=k,p=+k[15];
-   if(!(+a>=34&&+a<=72&&+o>=-25&&+o<=45)||!(p>930&&p<1070))continue;
+   if(!(+a>=34&&+a<=72&&+o>=-45&&+o<=45)||!(p>930&&p<1070))continue;
    const t=Date.UTC(+jr,mnd-1,+dag,+uur,+min);
    uit.push({id:'boei'+id,a:+a,o:+o,p,t})}
   return uit
  }catch(e){return[]}}
+/* vliegvelden op de oceaan: Azoren, IJsland, Groenland, Ierland */
+const WEST='https://aviationweather.gov/api/data/metar'
+ +'?bbox=34,-45,72,-10&format=json';
+async function west(){
+ try{const r=await fetch(WEST,{headers:{'User-Agent':'weer-in-de-polder'}});
+  return r.ok?await r.json():[]}catch(e){return[]}}
 const km=(a,b,c,d)=>Math.hypot((a-c)*111,(b-d)*111*Math.cos((a+c)*Math.PI/360));
 async function ronde(env){
  const r=await fetch(BRON);if(!r.ok)throw new Error('metingen '+r.status);
  /* de site mist soms hele blokken: per vliegveld de laatste meting tot 90 minuten bewaren */
  const laatst=(await env.DRUK.get('stations','json'))||{},tijd=Date.now();
- for(const m of await r.json()){const p=m.slp||m.altim,t=m.obsTime*1000||tijd,k=m.icaoId||m.lat+','+m.lon;
-  if(p>930&&p<1070&&!(laatst[k]&&laatst[k].t>t))laatst[k]={a:m.lat,o:m.lon,p,t}}
+ for(const m of [...await r.json(),...await west()]){const p=m.slp||m.altim,t=m.obsTime*1000||tijd,k=m.icaoId||m.lat+','+m.lon;
+  if(p>930&&p<1070&&!(laatst[k]&&laatst[k].t>t))laatst[k]={a:m.lat,o:m.lon,p,t,h:laatst[k]?.h}}
  for(const b of await boeien()){
-  if(!(laatst[b.id]&&laatst[b.id].t>b.t))laatst[b.id]={a:b.a,o:b.o,p:b.p,t:b.t}}
+  if(!(laatst[b.id]&&laatst[b.id].t>b.t))laatst[b.id]={a:b.a,o:b.o,p:b.p,t:b.t,h:laatst[b.id]?.h}}
  for(const k in laatst)if(tijd-laatst[k].t>54e5)delete laatst[k];
+ /* westkant: drukverloop bewaren en zoeken waar het 3 uur lang hard daalt */
+ const dalers=[];
+ for(const x of Object.values(laatst)){
+  if(x.o>-5)continue;
+  x.h=(x.h||[]).filter(q=>x.t-q[0]<144e5);
+  if(!x.h.length||x.h[x.h.length-1][0]<x.t)x.h.push([x.t,x.p]);
+  const was=x.h.find(q=>x.t-q[0]>=9e6&&x.t-q[0]<=126e5);
+  if(!was)continue;
+  const d=Math.round((x.p-was[1])*10)/10;
+  if(d<=-3&&d>-25)dalers.push({a:x.a,o:x.o,d})}
+ const daling=[];
+ for(const x of dalers.sort((m,n)=>m.d-n.d)){
+  if(daling.length<5&&!daling.some(y=>km(x.a,x.o,y.a,y.o)<400))daling.push(x)}
  await env.DRUK.put('stations',JSON.stringify(laatst));
  let s=Object.values(laatst);
  /* uitschieters: meer dan 6 hPa van de buren */
@@ -57,6 +76,7 @@ async function ronde(env){
  vrij.forEach(l=>lows.push({...l,weg:true}));
  await env.DRUK.put('nu',JSON.stringify({t:nu,
   boeien:Object.keys(laatst).filter(k=>k.startsWith('boei')).length,
+  daling,
   nr,grid:{L0,A0,DL,DA,NX,NY,v},lows}))}
 export default{
  async scheduled(e,env,ctx){ctx.waitUntil(ronde(env))},
